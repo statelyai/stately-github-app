@@ -85,10 +85,12 @@ before publishing. Model-generated risk candidates are for evaluation. The
 comment contains source-cited behavior changes and replay-confirmed regressions when browser replay is enabled.
 
 The app creates or updates its own top-level comment with up to three linked
-items. Each link opens a collapsible flow with its commit-pinned source.
-GitHub renders these flows inside the private PR. A comment shows one revision
-at a time. A run with no supported change or confirmed regression leaves an
-empty PR discussion alone.
+items. With Viz flow links enabled, each change links directly to its pinned
+flow in the Viz PR review page. The Stately SVG and the Open in Stately link
+below it open the same flow. The image uses an opaque URL that anyone holding
+it can fetch. Stately sign-in is required to open the interactive review.
+A run with no supported change or confirmed regression leaves an empty PR
+discussion alone.
 
 <!-- browser receipt validation and replay links from lib/browser-replay.ts and lib/viz-behavior-review.ts -->
 
@@ -183,6 +185,10 @@ that workflow before posting. GitHub OIDC authenticates the publisher and
 binds the evidence to its workflow run. The browser job has read access to
 source and runs each revision in an isolated container without egress. The
 publishing job receives the receipt and never executes code from the PR.
+
+Set `STATELY_VIZ_FLOW_LINKS=1` on the dedicated pilot after Viz has deployed
+the flow page and image endpoint. A retry of a signed browser replay on a merged
+PR can update the existing pilot comment for that run and pinned revisions.
 
 A request has a 45-second deadline. Each app instance retains one pending
 request per active PR and responds with 503 when capacity is exhausted.

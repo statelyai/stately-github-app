@@ -6,6 +6,7 @@ import nock from "nock";
 import { createApp } from "../lib/app.js";
 import type { ReviewEntry, ReviewInput } from "../lib/behavior-review-model.js";
 import { createWebhookHandler } from "../lib/webhook.js";
+import { createReviewFlows } from "../lib/review-flow.js";
 import { VIZ_REVIEW_LABEL, renderBehaviorComment } from "../lib/viz-behavior-review.js";
 import { config, headSha, serve, send, signedHeaders } from "./helpers.js";
 
@@ -43,6 +44,7 @@ function github({ permission = "write", move = false } = {}) {
   const writes: { method: string; body: string }[] = [];
   const comments = [{ id: 10, body: marker, user: { login: "human", type: "User" } }];
   let head = headSha;
+  let merged = false;
   let reads = 0;
   const fetchImpl: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
@@ -62,7 +64,8 @@ function github({ permission = "write", move = false } = {}) {
     if (url.pathname.endsWith("/collaborators/reviewer/permission")) return json({ permission });
     if (url.pathname.endsWith("/pulls/1")) {
       return json({
-        state: "open",
+        state: merged ? "closed" : "open",
+        merged,
         base: { sha: base, repo: { id: 22 } },
         head: { sha: move && ++reads > 1 ? newer : head },
         labels: [{ name: VIZ_REVIEW_LABEL }],
@@ -82,7 +85,8 @@ function github({ permission = "write", move = false } = {}) {
       comments[1] = { id: 11, body, user: bot };
       return json({ id: 11 });
     }
-    if (url.pathname.endsWith("/compare/" + base + "..." + head)) {
+    if (url.pathname.endsWith("/compare/" + base + "..." + head) ||
+        merged && url.pathname.endsWith("/compare/" + base + "..." + headSha)) {
       return json({ files: [{ filename: file, patch }] });
     }
     if (decodeURIComponent(url.pathname).endsWith("/contents/.github/stately-behavior-review.json")) {
@@ -94,7 +98,10 @@ function github({ permission = "write", move = false } = {}) {
     }
     throw new Error("Unexpected GitHub API path: " + request.method + " " + url.pathname);
   };
-  return { fetchImpl, writes, advance() { head = newer; } };
+  return {
+    fetchImpl, writes, advance() { head = newer; },
+    merge() { merged = true; head = newer; },
+  };
 }
 
 test("a signed on-demand delivery uses base rules and creates one private linked comment", async () => {
@@ -242,6 +249,43 @@ test("uses the gateway only for a prefixed OpenAI model", async () => {
   }
 });
 
+test("native flow links open the pinned review and use one opaque token for the SVG", async () => {
+  const flows = createReviewFlows(pilotConfig.WEBHOOK_SECRET);
+  const body = renderBehaviorComment(1, base, headSha, [review], undefined, flows.links);
+  const [page, image, imageTarget, textTarget] = [...body.matchAll(/\]\(([^)\n]+)\)/g)]
+    .map((match) => match[1]);
+  assert.ok(page && image);
+  assert.equal(page, imageTarget);
+  assert.equal(page, textTarget);
+  const reviewUrl = new URL(page);
+  const imageUrl = new URL(image);
+  assert.equal(reviewUrl.origin, "https://editor.stately.ai");
+  assert.equal(reviewUrl.pathname, "/github/statelyai/viz/pull/1");
+  assert.equal(reviewUrl.searchParams.get("base"), base);
+  assert.equal(reviewUrl.searchParams.get("head"), headSha);
+  assert.equal(imageUrl.origin, reviewUrl.origin);
+  assert.equal(imageUrl.pathname, "/api/github/review-flow.svg");
+  const token = reviewUrl.searchParams.get("flow");
+  assert.ok(token);
+  assert.equal(imageUrl.searchParams.get("flow"), token);
+  assert.doesNotMatch(body, /Named flow opens|mermaid/);
+  const host = await serve((req, res) => { assert.equal(flows.serve(req, res), true); });
+  try {
+    const endpoint = host.url + "?review-flow=";
+    const valid = await fetch(endpoint + token);
+    assert.equal(valid.status, 200);
+    assert.equal(valid.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(await valid.json(), {
+      version: 1, pull: 1, base, head: headSha,
+      summary: review.summary, before: review.before, after: review.after,
+      source: { path: file, line: 4 },
+    });
+    assert.equal((await fetch(endpoint + (token[0] === "A" ? "B" : "A") + token.slice(1))).status, 404);
+  } finally {
+    await host.close();
+  }
+});
+
 test("an authenticated browser replay updates one comment and only flags base-pass head-fail", async () => {
   const api = github();
   const issuer = "https://token.actions.githubusercontent.com";
@@ -249,7 +293,7 @@ test("an authenticated browser replay updates one comment and only flags base-pa
   const { publicKey, privateKey } = await generateKeyPair("RS256");
   const jwk = await exportJWK(publicKey);
   const keyRequest = nock(issuer).get("/.well-known/jwks").reply(200, { keys: [{ ...jwk, kid: "replay-test" }] });
-  const app = createApp({ ...pilotConfig, STATELY_VIZ_BROWSER_REPLAY: "1" }, api.fetchImpl, {
+  const app = createApp({ ...pilotConfig, STATELY_VIZ_BROWSER_REPLAY: "1", STATELY_VIZ_FLOW_LINKS: "1" }, api.fetchImpl, {
     analyze: async () => [
       review,
       { ...review, summary: "Second supported change." },
@@ -264,10 +308,10 @@ test("an authenticated browser replay updates one comment and only flags base-pa
     pullNumber: 1, baseSha: base, headSha, artifactId: "15",
     scenario: "resize-grip-reset", base: "pass", head: "fail",
   };
-  const deliver = async (attempt: string, body: unknown, workflow = "main") => {
+  const deliver = async (attempt: string, body: unknown, workflow = "main", runId = "123") => {
     const authorization = await new SignJWT({
       repository: "statelyai/viz", repository_id: "22", runner_environment: "github-hosted",
-      event_name: "pull_request_target", actor: "reviewer", run_id: "123",
+      event_name: "pull_request_target", actor: "reviewer", run_id: runId,
       run_attempt: attempt, workflow_ref: "statelyai/viz/.github/workflows/viz-browser-replay.yml@refs/heads/" + workflow,
     }).setProtectedHeader({ alg: "RS256", kid: "replay-test" })
       .setIssuer(issuer).setAudience(audience).setIssuedAt().setExpirationTime("5m").sign(privateKey);
@@ -300,6 +344,13 @@ test("an authenticated browser replay updates one comment and only flags base-pa
     for (const write of api.writes.slice(1)) assert.deepEqual(replayLinks(write.body), []);
     assert.equal(await deliver("1", baseReceipt), 204);
     assert.equal(api.writes.length, 4);
+    api.merge();
+    assert.equal(await deliver("5", baseReceipt, "main", "456"), 204);
+    assert.equal(await deliver("1", baseReceipt), 204);
+    assert.equal(api.writes.length, 4);
+    assert.equal(await deliver("5", { ...baseReceipt, head: "pass" }), 204);
+    assert.deepEqual(api.writes.map(write => write.method), ["POST", "PATCH", "PATCH", "PATCH", "PATCH"]);
+    assert.match(api.writes.at(-1)?.body ?? "", /<!-- stately-browser-replay:123:5 -->/);
     keyRequest.done();
   } finally {
     await host.close();
