@@ -203,10 +203,10 @@ export async function reviewVizPullRequest(request: ReviewRequest) {
       files,
     ) : [];
   } catch (error) {
-    if (!replay) throw error;
+    if (!replay || historicalRetry) throw error;
   }
 
-  if (!entries.length && (historicalRetry || (!existing && !regressionUrl(replay)))) return;
+  if (!entries.length && !existing && !regressionUrl(replay)) return;
   const latest = await octokit.rest.pulls.get(pull);
   if (!currentRevision(latest.data)) return;
 

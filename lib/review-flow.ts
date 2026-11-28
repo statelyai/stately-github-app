@@ -24,17 +24,18 @@ export function createReviewFlows(secret: string) {
   const key = createHmac("sha256", secret).update("stately-viz-review-flow:v1").digest();
   return {
     links(pull: number, base: string, head: string, entry: ReviewEntry) {
-      const flow = packet.parse({
+      const flow = packet.safeParse({
         version: 1, pull, base, head, summary: entry.summary,
         before: entry.before, after: entry.after,
         source: { path: entry.evidence.path, line: entry.evidence.line },
       });
+      if (!flow.success) return undefined;
       const iv = randomBytes(12);
       const cipher = createCipheriv("aes-256-gcm", key, iv);
-      const data = deflateRawSync(JSON.stringify(flow));
+      const data = deflateRawSync(JSON.stringify(flow.data));
       const encrypted = Buffer.concat([cipher.update(data), cipher.final()]);
       const token = Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString("base64url");
-      if (!tokenPattern.test(token)) throw new Error("Review flow is too large");
+      if (!tokenPattern.test(token)) return undefined;
       return {
         page: origin + "/github/statelyai/viz/pull/" + pull + "?" +
           new URLSearchParams({ base, head, flow: token }).toString(),

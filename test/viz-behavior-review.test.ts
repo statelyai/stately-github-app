@@ -269,6 +269,16 @@ test("native flow links open the pinned review and use one opaque token for the 
   assert.ok(token);
   assert.equal(imageUrl.searchParams.get("flow"), token);
   assert.doesNotMatch(body, /Named flow opens|mermaid/);
+  const oversized = (offset: number, length: number) => Array.from({ length }, (_, i) =>
+    String.fromCharCode(0x4e00 + (((i + offset) * 15747) % 20011))).join("");
+  const large = {
+    ...review,
+    summary: oversized(0, 180),
+    before: Array.from({ length: 5 }, (_, i) => oversized(180 + i * 85, 85)),
+    after: Array.from({ length: 5 }, (_, i) => oversized(605 + i * 85, 85)),
+  };
+  assert.equal(flows.links(1, base, headSha, large), undefined);
+  assert.match(renderBehaviorComment(1, base, headSha, [large], undefined, flows.links), /\[View source\]/);
   const host = await serve((req, res) => { assert.equal(flows.serve(req, res), true); });
   try {
     const endpoint = host.url + "?review-flow=";
@@ -293,13 +303,14 @@ test("an authenticated browser replay updates one comment and only flags base-pa
   const { publicKey, privateKey } = await generateKeyPair("RS256");
   const jwk = await exportJWK(publicKey);
   const keyRequest = nock(issuer).get("/.well-known/jwks").reply(200, { keys: [{ ...jwk, kid: "replay-test" }] });
+  let reportChanges = true;
   const app = createApp({ ...pilotConfig, STATELY_VIZ_BROWSER_REPLAY: "1", STATELY_VIZ_FLOW_LINKS: "1" }, api.fetchImpl, {
-    analyze: async () => [
+    analyze: async () => reportChanges ? [
       review,
       { ...review, summary: "Second supported change." },
       { ...review, summary: "Third supported change." },
       { ...review, kind: "risk", summary: "Unverified model warning." },
-    ],
+    ] : [],
   });
   const host = await serve(async (request, response) => {
     assert.equal(await app.handleReplayRequest(request, response), true);
@@ -344,13 +355,17 @@ test("an authenticated browser replay updates one comment and only flags base-pa
     for (const write of api.writes.slice(1)) assert.deepEqual(replayLinks(write.body), []);
     assert.equal(await deliver("1", baseReceipt), 204);
     assert.equal(api.writes.length, 4);
+    reportChanges = false;
+    assert.equal(await deliver("5", baseReceipt), 204);
+    assert.equal(replayLinks(api.writes.at(-1)?.body).length, 1);
     api.merge();
-    assert.equal(await deliver("5", baseReceipt, "main", "456"), 204);
+    assert.equal(await deliver("6", baseReceipt, "main", "456"), 204);
     assert.equal(await deliver("1", baseReceipt), 204);
-    assert.equal(api.writes.length, 4);
-    assert.equal(await deliver("5", { ...baseReceipt, head: "pass" }), 204);
-    assert.deepEqual(api.writes.map(write => write.method), ["POST", "PATCH", "PATCH", "PATCH", "PATCH"]);
-    assert.match(api.writes.at(-1)?.body ?? "", /<!-- stately-browser-replay:123:5 -->/);
+    assert.equal(api.writes.length, 5);
+    assert.equal(await deliver("6", { ...baseReceipt, head: "pass" }), 204);
+    assert.deepEqual(api.writes.map(write => write.method), ["POST", "PATCH", "PATCH", "PATCH", "PATCH", "PATCH"]);
+    assert.match(api.writes.at(-1)?.body ?? "", /<!-- stately-browser-replay:123:6 -->/);
+    assert.deepEqual(replayLinks(api.writes.at(-1)?.body), []);
     keyRequest.done();
   } finally {
     await host.close();
