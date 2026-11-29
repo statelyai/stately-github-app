@@ -10,6 +10,7 @@ import { reviewVizPullRequest, VIZ_REPOSITORY, VIZ_REVIEW_LABEL } from "./viz-be
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { receiveReplay, REPLAY_PATH } from "./browser-replay.js";
 import { WebhookError } from "./webhook.js";
+import { createReviewFlows } from "./review-flow.js";
 
 const installation = z.object({ id: z.number().int().positive().safe() });
 const repository = z.object({
@@ -76,6 +77,9 @@ export function createApp(
     analyze?: typeof analyzeBehavior;
   } = {},
 ) {
+  const flows = config.STATELY_VIZ_FLOW_LINKS === "1" && config.STATELY_VIZ_REVIEW_REPOSITORY_ID
+    ? createReviewFlows(config.WEBHOOK_SECRET)
+    : undefined;
   const activeReviews = new Map<number, { count: number; tail: Promise<void> }>();
   function parse<T>(schema: z.ZodType<T>, value: unknown) {
     const result = schema.safeParse(value);
@@ -129,6 +133,8 @@ export function createApp(
     : config.OPENAI_API_KEY ?? "";
   return {
     secret: config.WEBHOOK_SECRET,
+    handleReviewFlowRequest: (request: IncomingMessage, response: ServerResponse) =>
+      flows?.serve(request, response) ?? false,
     async handleReplayRequest(request: IncomingMessage, response: ServerResponse) {
       if (request.url !== REPLAY_PATH) return false;
       const model = config.STATELY_VIZ_REVIEW_MODEL;
@@ -151,6 +157,7 @@ export function createApp(
               headSha: replay.headSha,
               username,
               replay,
+              flowLinks: flows?.links,
               analyze: options.analyze ?? analyzeBehavior,
               model,
               getModelKey: () => getModelKey(model),
@@ -209,6 +216,7 @@ export function createApp(
                   pullNumber: event.number,
                   headSha: event.pull_request.head.sha,
                   username: trigger.login,
+                  flowLinks: flows?.links,
                   analyze: options.analyze ?? analyzeBehavior,
                   model,
                   getModelKey: () => getModelKey(model),

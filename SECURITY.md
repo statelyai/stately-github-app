@@ -16,13 +16,17 @@ The app is a webhook processor, not an agent that executes repository code.
   in legacy inline comments. Static previews do not establish application correctness.
   The opt-in Viz pilot sends bounded editor patches and matching base-commit
   rules to OpenAI, directly or through Vercel AI Gateway, with the request
-  configured to disable response storage. Pilot output stays in the
-  private PR and links only to generated anchors and commit-pinned source.
+  configured to disable response storage. With Stately flow links enabled,
+  the private PR contains bearer URLs with authenticated, encrypted packets.
+  A packet holds the generated flow and its pinned source location. It
+  excludes patches and excerpts. Anyone with a URL can fetch its diagram,
+  and the interactive Viz review requires Stately sign-in.
 - The app never deletes comments or changes another author's comment. The
   Viz pilot updates only its own top-level comment with the pilot marker.
-  Before posting
-  it rechecks the current open PR head. Markers are trusted only on this app's bot
-  comments. A bounded warm-instance cache suppresses identical signed bodies,
+  Before posting it rechecks the current open PR head. An authenticated
+  retry of a signed replay on a merged PR must match the original run and
+  pinned revisions in an existing comment. Markers are trusted only on
+  this app's bot comments. A bounded warm-instance cache suppresses identical signed bodies,
   including replays with changed delivery IDs; it is not distributed storage.
 - Cross-instance races, replay beyond the cache window, and delivery/response loss
   are possible. Registry must retain its own durable delivery/SHA deduplication,

@@ -9,7 +9,9 @@ if (!Number.isInteger(port) || port < 0 || port > 65535)
 const app = createApp(readConfig());
 const webhook = createWebhookHandler(app);
 const server = createServer(async (request, response) => {
-  if (!await app.handleReplayRequest(request, response)) await webhook(request, response);
+  if (app.handleReviewFlowRequest(request, response) ||
+      await app.handleReplayRequest(request, response)) return;
+  await webhook(request, response);
 });
 server.headersTimeout = 10_000;
 server.requestTimeout = 15_000;

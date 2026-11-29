@@ -23,6 +23,7 @@ export default async function webhook(
     response.end("Webhook unavailable");
     return;
   }
-  if (await app.handleReplayRequest(request, response)) return;
+  if (app.handleReviewFlowRequest(request, response) ||
+      await app.handleReplayRequest(request, response)) return;
   await handler(request, response);
 }

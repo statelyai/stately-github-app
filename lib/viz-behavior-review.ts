@@ -4,6 +4,7 @@ import { analyzeBehavior, contextSchema, verifiedEntries } from "./behavior-revi
 import { regressionUrl, replayAlreadyReported } from "./browser-replay.js";
 import type { ReplayReceipt } from "./browser-replay.js";
 import type { ReviewEntry, ReviewFile, ReviewRule } from "./behavior-review-model.js";
+import type { ReviewFlowLinks } from "./review-flow.js";
 
 export const VIZ_REVIEW_LABEL = "stately:behavior-review";
 export const VIZ_REPOSITORY = "statelyai/viz";
@@ -26,6 +27,7 @@ type ReviewRequest = {
   pullNumber: number;
   headSha: string;
   replay?: ReplayReceipt;
+  flowLinks?: ReviewFlowLinks;
   botLogin: string;
   username: string;
   signal: AbortSignal;
@@ -65,16 +67,24 @@ export function renderBehaviorComment(
   head: string,
   entries: ReviewEntry[],
   replay?: ReplayReceipt,
+  flowLinks?: ReviewFlowLinks,
 ) {
   const regression = regressionUrl(replay);
   const changes = entries.slice(0, regression ? 2 : 3);
   const anchor = (index: number) =>
     "stately-viz-" + pullNumber + "-" + base.slice(0, 8) + "-" + head.slice(0, 12) + "-flow-" + (index + 1);
   const current = head.slice(0, 8);
-  const summary = changes.map((entry, index) =>
-    "- [" + markdown(entry.summary) + "](#user-content-" + anchor(index) + ")",
-  );
+  const links = changes.map((entry) => flowLinks?.(pullNumber, base, head, entry));
+  const summary = changes.map((entry, index) => {
+    const href = links[index]?.page ?? "#user-content-" + anchor(index);
+    return "- [" + markdown(entry.summary) + "](" + href + ")";
+  });
   const details = changes.map((entry, index) => {
+    const link = links[index];
+    if (link) return [
+      "[![Stately diagram for " + markdown(entry.summary) + "](" + link.image + ")](" + link.page + ")",
+      "[Open in Stately](" + link.page + ")",
+    ].join("\n\n");
     const source = "https://github.com/" + VIZ_REPOSITORY + "/blob/" + head + "/" +
       entry.evidence.path.split("/").map((segment) =>
         encodeURIComponent(segment).replace(/[()]/g, (character) => character === "(" ? "%28" : "%29"),
@@ -125,14 +135,19 @@ export async function reviewVizPullRequest(request: ReviewRequest) {
   });
   if (!["write", "maintain", "admin"].includes(permission)) return;
 
+  const { replay, flowLinks } = request;
   const { data: current } = await octokit.rest.pulls.get(pull);
-  if (current.state !== "open" || current.base.repo.id !== repositoryId ||
-      current.head.sha !== headSha || !current.labels.some(({ name }) => name === VIZ_REVIEW_LABEL))
+  const historicalRetry = Boolean(flowLinks && replay && BigInt(replay.runAttempt) > 1n &&
+    current.state === "closed" && current.merged);
+  const baseSha = historicalRetry && replay ? replay.baseSha : current.base.sha;
+  const currentRevision = (pr: typeof current) =>
+    pr.base.repo.id === repositoryId &&
+    pr.labels.some(({ name }) => name === VIZ_REVIEW_LABEL) &&
+    (historicalRetry ? pr.state === "closed" && pr.merged :
+      pr.state === "open" && pr.head.sha === headSha && pr.base.sha === baseSha);
+  if (!currentRevision(current) || (replay && replay.baseSha !== baseSha))
     return;
 
-  const baseSha = current.base.sha;
-  const { replay } = request;
-  if (replay && replay.baseSha !== baseSha) return;
   const findComment = async () => {
     let pages = 0;
     for await (const page of octokit.paginate.iterator(octokit.rest.issues.listComments, {
@@ -150,6 +165,11 @@ export async function reviewVizPullRequest(request: ReviewRequest) {
   };
 
   const existing = await findComment();
+  const historicalComment = (body: string | undefined) => Boolean(
+    replay && body?.startsWith(MARKER + baseSha + ":" + headSha + " -->") &&
+    body.split("\n").some((line) => line.startsWith("<!-- stately-browser-replay:" + replay.runId + ":")),
+  );
+  if (historicalRetry && !historicalComment(existing?.body ?? undefined)) return;
   const alreadyReported = (body: string | undefined) =>
     body?.startsWith(MARKER + baseSha + ":" + headSha + " -->") && replayAlreadyReported(body, replay);
   if (alreadyReported(existing?.body ?? undefined)) return;
@@ -183,18 +203,17 @@ export async function reviewVizPullRequest(request: ReviewRequest) {
       files,
     ) : [];
   } catch (error) {
-    if (!replay) throw error;
+    if (!replay || historicalRetry) throw error;
   }
 
   if (!entries.length && !existing && !regressionUrl(replay)) return;
   const latest = await octokit.rest.pulls.get(pull);
-  if (latest.data.state !== "open" || latest.data.head.sha !== headSha ||
-      latest.data.base.sha !== baseSha || !latest.data.labels.some(({ name }) => name === VIZ_REVIEW_LABEL))
-    return;
+  if (!currentRevision(latest.data)) return;
 
   const comment = await findComment();
+  if (historicalRetry && !historicalComment(comment?.body ?? undefined)) return;
   if (alreadyReported(comment?.body ?? undefined)) return;
-  const body = renderBehaviorComment(pullNumber, baseSha, headSha, entries, replay);
+  const body = renderBehaviorComment(pullNumber, baseSha, headSha, entries, replay, flowLinks);
   if (comment) {
     await octokit.rest.issues.updateComment({ ...repo, comment_id: comment.id, body });
   } else {
