@@ -67,6 +67,26 @@ redelivered from GitHub; no partial pending review is created before the final
 head check. Distributed simultaneous deliveries can still race to post a review;
 GitHub's review API has no idempotency key. See [security boundaries](SECURITY.md).
 
+### Stately behavior review
+
+<!-- forwarding from lib/app.ts and lib/documentation.ts -->
+
+When `STATELY_PR_REVIEW_WEBHOOK_URL` is set, this host stops posting inline
+diagrams. It forwards `opened`, `reopened`, `synchronize`, `ready_for_review`
+and base-changing `edited` pull request events to Stately instead, signed
+again with the shared webhook secret. Stately then posts one behavior review
+comment with findings and diagrams, and updates it on each push. Only the
+repository ID, owner and name, its visibility, the installation ID, the PR
+number and state, and the base and head SHAs leave this host. Titles, bodies,
+users and source do not.
+
+The private key stays on this host. Each forwarded event carries an
+installation token minted here for that one repository with contents read and
+pull request write, the same scope inline diagrams use, valid for an hour.
+Stately holds only the app ID and the shared webhook secret. Private
+repositories are reviewed only for Pro and Team plans.
+The Viz pilot below is unchanged.
+
 ## On-demand Viz behavior review
 
 <!-- pilot trigger, model config, read scope and comment from lib/app.ts, lib/config.ts, lib/viz-behavior-review.ts, and lib/behavior-review-model.ts -->
