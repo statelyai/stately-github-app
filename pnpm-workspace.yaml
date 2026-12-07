@@ -3,3 +3,7 @@ packages: []
 # No dependency lifecycle scripts, except the pinned esbuild binary installer.
 allowBuilds:
   esbuild: true
+
+# Patched for GHSA-ghv9-86vm-4v8m (only reachable through @vercel/oidc's CLI helper).
+overrides:
+  cross-spawn: ^7.1.0
