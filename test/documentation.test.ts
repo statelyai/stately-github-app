@@ -5,7 +5,16 @@ import nock from "nock";
 import { createApp } from "../lib/app.js";
 import { forwardDocumentationEvent } from "../lib/documentation.js";
 import { createWebhookHandler } from "../lib/webhook.js";
-import { config, secret, push, serve, send, signedHeaders } from "./helpers.js";
+import { readConfig } from "../lib/config.js";
+import {
+  config,
+  privateKey,
+  secret,
+  push,
+  serve,
+  send,
+  signedHeaders,
+} from "./helpers.js";
 
 afterEach(() => {
   nock.cleanAll();
@@ -133,4 +142,77 @@ test("rejects wrong event shapes before work and rejects redirect/unsafe forward
     /delivery failed/,
   );
   assert.ok(scope.isDone());
+});
+
+const pullRequestEvent = {
+  action: "synchronize",
+  number: 5,
+  installation: { id: 7, access_tokens_url: "private" },
+  repository: {
+    ...push.repository,
+    name: "repo",
+    private: true,
+    owner: { login: "owner", email: "private" },
+  },
+  sender: { login: "someone", type: "User" },
+  pull_request: {
+    number: 5,
+    state: "open",
+    title: "private title",
+    body: "private body",
+    base: { sha: "b".repeat(40), ref: "main" },
+    head: { sha: push.after, ref: "feature" },
+  },
+};
+
+test("forwards pull request reviews with only revision facts and skips inline diagrams", async () => {
+  const app = createApp(
+    readConfig({
+      APP_ID: "123",
+      PRIVATE_KEY: privateKey,
+      WEBHOOK_SECRET: secret,
+      STATELY_PR_REVIEW_WEBHOOK_URL: "https://stately.test/review",
+    }),
+    async () => {
+      throw new Error("No GitHub reads when reviews are forwarded");
+    },
+  );
+  const forwarded = {
+    action: "synchronize",
+    installation: { id: 7 },
+    repository: { name: "repo", private: true, owner: { login: "owner" } },
+    pull_request: {
+      number: 5,
+      state: "open",
+      base: { sha: "b".repeat(40) },
+      head: { sha: push.after },
+    },
+  };
+  const body = JSON.stringify(forwarded);
+  const scope = nock("https://stately.test", {
+    reqheaders: {
+      "x-github-event": "pull_request",
+      "x-hub-signature-256": `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`,
+    },
+  })
+    .post("/review", forwarded)
+    .reply(202);
+  await app.handleEvent("pull_request", randomUUID(), pullRequestEvent);
+  assert.ok(scope.isDone());
+
+  const retarget = nock("https://stately.test")
+    .post("/review", { ...forwarded, action: "edited", changes: { base: true } })
+    .reply(202);
+  await app.handleEvent("pull_request", randomUUID(), {
+    ...pullRequestEvent,
+    action: "edited",
+    changes: { base: { ref: { from: "main" } } },
+  });
+  assert.ok(retarget.isDone());
+
+  nock.disableNetConnect();
+  await app.handleEvent("pull_request", randomUUID(), {
+    ...pullRequestEvent,
+    action: "labeled",
+  });
 });

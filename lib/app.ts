@@ -3,7 +3,10 @@ import { Octokit } from "@octokit/rest";
 import { z } from "zod";
 import { getVercelOidcToken } from "@vercel/functions/oidc";
 import type { Config } from "./config.js";
-import { forwardDocumentationEvent } from "./documentation.js";
+import {
+  forwardDocumentationEvent,
+  forwardPullRequestReviewEvent,
+} from "./documentation.js";
 import { updatePullRequestDiagrams } from "./pull-requests.js";
 import { analyzeBehavior } from "./behavior-review-model.js";
 import { reviewVizPullRequest, VIZ_REPOSITORY, VIZ_REVIEW_LABEL } from "./viz-behavior-review.js";
@@ -47,6 +50,52 @@ const pullRequest = z.object({
   }).optional().catch(undefined),
   pull_request: z.object({ head: z.object({ sha }) }),
 });
+const FORWARDED_PULL_REQUEST_ACTIONS = new Set([
+  "opened",
+  "reopened",
+  "synchronize",
+  "ready_for_review",
+  "edited",
+]);
+/** Only what Stately needs to find the revisions; no titles, bodies or users. */
+const forwardedPullRequest = z
+  .object({
+    action: z.string().max(64),
+    changes: z
+      .object({ base: z.unknown().optional() })
+      .optional()
+      .catch(undefined),
+    installation,
+    repository: z.object({
+      name: z.string().regex(/^[a-zA-Z0-9_.-]{1,100}$/),
+      private: z.boolean(),
+      owner: z.object({
+        login: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$/),
+      }),
+    }),
+    pull_request: z.object({
+      number: z.number().int().positive().safe(),
+      state: z.string().max(16),
+      base: z.object({ sha }),
+      head: z.object({ sha }),
+    }),
+  })
+  .transform((event) => ({
+    action: event.action,
+    ...(event.changes?.base ? { changes: { base: true } } : {}),
+    installation: { id: event.installation.id },
+    repository: {
+      name: event.repository.name,
+      private: event.repository.private,
+      owner: { login: event.repository.owner.login },
+    },
+    pull_request: {
+      number: event.pull_request.number,
+      state: event.pull_request.state,
+      base: { sha: event.pull_request.base.sha },
+      head: { sha: event.pull_request.head.sha },
+    },
+  }));
 
 // No SDK error serialization: request errors can contain authorization and private source.
 const quietLog = { debug() {}, info() {}, warn() {}, error() {} };
@@ -230,6 +279,16 @@ export function createApp(
             } else {
               await work;
             }
+            return;
+          }
+          if (config.STATELY_PR_REVIEW_WEBHOOK_URL) {
+            // Stately posts the behavior review; skip the inline diagrams.
+            if (!FORWARDED_PULL_REQUEST_ACTIONS.has(event.action)) return;
+            await forwardPullRequestReviewEvent(
+              id,
+              parse(forwardedPullRequest, payload),
+              config,
+            );
             return;
           }
           if (!["opened", "reopened", "synchronize"].includes(event.action))

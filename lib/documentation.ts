@@ -8,8 +8,39 @@ export async function forwardDocumentationEvent(
   payload: unknown,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
-  if (!env.STATELY_DOCUMENTATION_WEBHOOK_URL) return;
-  const target = new URL(env.STATELY_DOCUMENTATION_WEBHOOK_URL);
+  await forwardSignedEvent(
+    env.STATELY_DOCUMENTATION_WEBHOOK_URL,
+    event,
+    deliveryId,
+    payload,
+    env,
+  );
+}
+
+/** Forwards a projected pull request event to Stately's behavior review. */
+export async function forwardPullRequestReviewEvent(
+  deliveryId: string,
+  payload: unknown,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  await forwardSignedEvent(
+    env.STATELY_PR_REVIEW_WEBHOOK_URL,
+    "pull_request",
+    deliveryId,
+    payload,
+    env,
+  );
+}
+
+async function forwardSignedEvent(
+  url: string | undefined,
+  event: string,
+  deliveryId: string,
+  payload: unknown,
+  env: NodeJS.ProcessEnv,
+): Promise<void> {
+  if (!url) return;
+  const target = new URL(url);
   if (
     target.protocol !== "https:" ||
     target.username ||
@@ -17,11 +48,11 @@ export async function forwardDocumentationEvent(
     target.search ||
     target.hash
   )
-    throw new Error("Invalid documentation webhook URL");
+    throw new Error("Invalid forwarding webhook URL");
   if (!env.WEBHOOK_SECRET) throw new Error("WEBHOOK_SECRET is required");
   const body = JSON.stringify(payload);
   if (Buffer.byteLength(body) > 1_000_000)
-    throw new Error("Documentation event too large");
+    throw new Error("Forwarded event too large");
   const signature = `sha256=${createHmac("sha256", env.WEBHOOK_SECRET).update(body).digest("hex")}`;
   await new Promise<void>((resolve, reject) => {
     // Absolute deadline includes DNS, connection establishment and a trickling response.
@@ -43,15 +74,15 @@ export async function forwardDocumentationEvent(
         res.on("end", () => {
           if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300)
             resolve();
-          else reject(new Error("Documentation webhook delivery failed"));
+          else reject(new Error("Webhook forwarding delivery failed"));
         });
         res.on("error", () =>
-          reject(new Error("Documentation webhook delivery failed")),
+          reject(new Error("Webhook forwarding delivery failed")),
         );
       },
     );
     req.on("error", () =>
-      reject(new Error("Documentation webhook delivery failed")),
+      reject(new Error("Webhook forwarding delivery failed")),
     );
     req.end(body);
   });

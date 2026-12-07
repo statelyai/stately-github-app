@@ -30,6 +30,9 @@ const environment = z.object({
   STATELY_DOCUMENTATION_WEBHOOK_URL: z
     .union([httpsEndpoint, z.literal("")])
     .optional(),
+  STATELY_PR_REVIEW_WEBHOOK_URL: z
+    .union([httpsEndpoint, z.literal("")])
+    .optional(),
 });
 
 export function readConfig(env: NodeJS.ProcessEnv = process.env) {
