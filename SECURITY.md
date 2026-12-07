@@ -8,6 +8,8 @@ The app is a webhook processor, not an agent that executes repository code.
 - The GitHub App private key stays in the host. PR installation tokens are minted
   explicitly for one repository with contents read and pull request write; issue
   writes, repository writes, workflow access and Stately project edits are absent.
+  When behavior review forwarding is on, that same one-repository token is sent
+  to Stately in the HMAC-signed forwarded event over TLS, instead of the key.
 - Static AST extraction runs in bounded, credential-free worker threads. These
   threads are resource/heap boundaries, not filesystem/network sandboxes. Do not
   add evaluation, dynamic imports of source, or execution of repository scripts.

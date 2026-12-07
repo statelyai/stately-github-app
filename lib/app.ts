@@ -67,6 +67,7 @@ const forwardedPullRequest = z
       .catch(undefined),
     installation,
     repository: z.object({
+      id: z.number().int().positive().safe(),
       name: z.string().regex(/^[a-zA-Z0-9_.-]{1,100}$/),
       private: z.boolean(),
       owner: z.object({
@@ -85,6 +86,7 @@ const forwardedPullRequest = z
     ...(event.changes?.base ? { changes: { base: true } } : {}),
     installation: { id: event.installation.id },
     repository: {
+      id: event.repository.id,
       name: event.repository.name,
       private: event.repository.private,
       owner: { login: event.repository.owner.login },
@@ -284,9 +286,23 @@ export function createApp(
           if (config.STATELY_PR_REVIEW_WEBHOOK_URL) {
             // Stately posts the behavior review; skip the inline diagrams.
             if (!FORWARDED_PULL_REQUEST_ACTIONS.has(event.action)) return;
+            const review = parse(forwardedPullRequest, payload);
+            // Title and body edits change nothing Stately compares.
+            if (review.action === "edited" && !review.changes) return;
+            if (review.pull_request.state !== "open") return;
+            // The private key stays here: Stately gets a token for this one
+            // repository with only the access the review needs.
+            const { appOctokit, authOptions } = appClient(AbortSignal.timeout(8000));
+            const auth = createAppAuth({ ...authOptions, request: appOctokit.request, log: quietLog });
+            const { token, expiresAt } = await auth({
+              type: "installation",
+              installationId: review.installation.id,
+              repositoryIds: [event.repository.id],
+              permissions: { contents: "read", pull_requests: "write" },
+            });
             await forwardPullRequestReviewEvent(
               id,
-              parse(forwardedPullRequest, payload),
+              { ...review, installation_token: { token, expires_at: expiresAt } },
               config,
             );
             return;

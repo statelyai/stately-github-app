@@ -76,12 +76,14 @@ diagrams. It forwards `opened`, `reopened`, `synchronize`, `ready_for_review`
 and base-changing `edited` pull request events to Stately instead, signed
 again with the shared webhook secret. Stately then posts one behavior review
 comment with findings and diagrams, and updates it on each push. Only the
-repository owner and name, its visibility, the installation ID, the PR number
-and state, and the base and head SHAs leave this host. Titles, bodies, users
-and source do not.
+repository ID, owner and name, its visibility, the installation ID, the PR
+number and state, and the base and head SHAs leave this host. Titles, bodies,
+users and source do not.
 
-Stately reads the source with its own installation token for this app, so its
-deployment holds this app's ID, private key and webhook secret. Private
+The private key stays on this host. Each forwarded event carries an
+installation token minted here for that one repository with contents read and
+pull request write, the same scope inline diagrams use, valid for an hour.
+Stately holds only the app ID and the shared webhook secret. Private
 repositories are reviewed only for Pro and Team plans.
 The Viz pilot below is unchanged.
 

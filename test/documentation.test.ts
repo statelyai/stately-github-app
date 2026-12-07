@@ -165,7 +165,23 @@ const pullRequestEvent = {
   },
 };
 
-test("forwards pull request reviews with only revision facts and skips inline diagrams", async () => {
+test("forwards pull request reviews with a scoped token and only revision facts", async () => {
+  const tokenRequests: unknown[] = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    assert.equal(
+      new URL(request.url).pathname,
+      "/app/installations/7/access_tokens",
+    );
+    tokenRequests.push(await request.json());
+    return new Response(
+      JSON.stringify({
+        token: "ghs_synthetic_test_token",
+        expires_at: "2026-12-07T02:00:00Z",
+      }),
+      { headers: { "content-type": "application/json" } },
+    );
+  };
   const app = createApp(
     readConfig({
       APP_ID: "123",
@@ -173,19 +189,26 @@ test("forwards pull request reviews with only revision facts and skips inline di
       WEBHOOK_SECRET: secret,
       STATELY_PR_REVIEW_WEBHOOK_URL: "https://stately.test/review",
     }),
-    async () => {
-      throw new Error("No GitHub reads when reviews are forwarded");
-    },
+    fetchImpl,
   );
   const forwarded = {
     action: "synchronize",
     installation: { id: 7 },
-    repository: { name: "repo", private: true, owner: { login: "owner" } },
+    repository: {
+      id: 22,
+      name: "repo",
+      private: true,
+      owner: { login: "owner" },
+    },
     pull_request: {
       number: 5,
       state: "open",
       base: { sha: "b".repeat(40) },
       head: { sha: push.after },
+    },
+    installation_token: {
+      token: "ghs_synthetic_test_token",
+      expires_at: "2026-12-07T02:00:00Z",
     },
   };
   const body = JSON.stringify(forwarded);
@@ -199,6 +222,12 @@ test("forwards pull request reviews with only revision facts and skips inline di
     .reply(202);
   await app.handleEvent("pull_request", randomUUID(), pullRequestEvent);
   assert.ok(scope.isDone());
+  assert.deepEqual(tokenRequests, [
+    {
+      repository_ids: [22],
+      permissions: { contents: "read", pull_requests: "write" },
+    },
+  ]);
 
   const retarget = nock("https://stately.test")
     .post("/review", { ...forwarded, action: "edited", changes: { base: true } })
@@ -210,9 +239,21 @@ test("forwards pull request reviews with only revision facts and skips inline di
   });
   assert.ok(retarget.isDone());
 
+  // Labels, title-only edits and closed PRs mint nothing and send nothing.
   nock.disableNetConnect();
+  const minted = tokenRequests.length;
   await app.handleEvent("pull_request", randomUUID(), {
     ...pullRequestEvent,
     action: "labeled",
   });
+  await app.handleEvent("pull_request", randomUUID(), {
+    ...pullRequestEvent,
+    action: "edited",
+    changes: { title: { from: "old" } },
+  });
+  await app.handleEvent("pull_request", randomUUID(), {
+    ...pullRequestEvent,
+    pull_request: { ...pullRequestEvent.pull_request, state: "closed" },
+  });
+  assert.equal(tokenRequests.length, minted);
 });
