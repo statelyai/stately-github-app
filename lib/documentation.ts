@@ -74,7 +74,9 @@ async function forwardSignedEvent(
         res.on("end", () => {
           if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300)
             resolve();
-          else reject(new Error("Webhook forwarding delivery failed"));
+          else reject(Object.assign(new Error("Webhook forwarding delivery failed"), {
+            status: res.statusCode,
+          }));
         });
         res.on("error", () =>
           reject(new Error("Webhook forwarding delivery failed")),

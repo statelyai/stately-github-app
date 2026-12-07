@@ -294,17 +294,31 @@ export function createApp(
             // repository with only the access the review needs.
             const { appOctokit, authOptions } = appClient(AbortSignal.timeout(8000));
             const auth = createAppAuth({ ...authOptions, request: appOctokit.request, log: quietLog });
-            const { token, expiresAt } = await auth({
-              type: "installation",
-              installationId: review.installation.id,
-              repositoryIds: [event.repository.id],
-              permissions: { contents: "read", pull_requests: "write" },
-            });
-            await forwardPullRequestReviewEvent(
-              id,
-              { ...review, installation_token: { token, expires_at: expiresAt } },
-              config,
-            );
+            let stage = "installation_token";
+            try {
+              const { token, expiresAt } = await auth({
+                type: "installation",
+                installationId: review.installation.id,
+                repositoryIds: [event.repository.id],
+                permissions: { contents: "read", pull_requests: "write" },
+              });
+              stage = "viz_delivery";
+              await forwardPullRequestReviewEvent(
+                id,
+                { ...review, installation_token: { token, expires_at: expiresAt } },
+                config,
+              );
+            } catch (error) {
+              const status = error instanceof Error && "status" in error &&
+                typeof error.status === "number" ? error.status : undefined;
+              console.error(JSON.stringify({
+                event: "pr_review_forward_failed",
+                deliveryId: id,
+                stage,
+                status,
+              }));
+              throw new WebhookError(502, "PR review forwarding failed");
+            }
             return;
           }
           if (!["opened", "reopened", "synchronize"].includes(event.action))
