@@ -80,6 +80,15 @@ repository ID, owner and name, its visibility, the installation ID, the PR
 number and state, and the base and head SHAs leave this host. Titles, bodies,
 users and source do not.
 
+Two more events support tracked lifecycles. A merged pull request (`closed`
+with `merged`) is forwarded with its merge commit SHA and no token, so Stately
+can store the merged version. An edit to this app's own review comment by a
+person, which is how someone ticks a lifecycle to track, is forwarded as
+`issue_comment` with the comment text before and after and the editor's login
+and type, plus a token limited to metadata read on that repository so Stately
+can check the editor's access. Edits to other comments, edits by bots and
+comments on issues are not forwarded.
+
 The private key stays on this host. Each forwarded event carries an
 installation token minted here for that one repository with contents read and
 pull request write, the same scope inline diagrams use, valid for an hour.
@@ -172,10 +181,10 @@ expects acknowledgement within ten seconds; slow body transfer or a timeout can
 exceed that deadline. This service acknowledges completed work synchronously;
 it is not a durable ingress queue.
 
-Keep the existing `stately-github` registration, ID, private key and webhook URL.
+The live registration is the statelyai-owned `stately-ai` app (App ID 127487).
 Before rollout, check the secret satisfies the new minimum; coordinate rotation
-across GitHub, this host and Registry if needed. Subscribe to `push` and
-`pull_request`. Installation lifecycle/access changes arrive automatically.
+across GitHub, this host and Registry if needed. Subscribe to `push`,
+`pull_request` and `issue_comment`. Installation lifecycle/access changes arrive automatically.
 `app.yml` supplies new-registration defaults only. Its permissions omit the unused
 `issues: write` grant and its events omit `pull_request_review_comment`. Remove
 those legacy grants/subscriptions in the live registration as a separate
