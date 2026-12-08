@@ -58,8 +58,8 @@ const FORWARDED_PULL_REQUEST_ACTIONS = new Set([
   "edited",
   "closed",
 ]);
-/** A branch name, as git allows it (no spaces, control or glob characters). */
-const branch = z.string().regex(/^[^\s\x00-\x1f~^:?*[\\]{1,255}$/);
+/** A branch name, with the characters git refuses (git check-ref-format) excluded. */
+const branch = z.string().regex(/^[^ \x00-\x1f\x7f~^:?*[\\]{1,255}$/);
 const forwardedRepository = z
   .object({
     id: z.number().int().positive().safe(),
