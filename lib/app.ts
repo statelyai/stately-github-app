@@ -56,7 +56,28 @@ const FORWARDED_PULL_REQUEST_ACTIONS = new Set([
   "synchronize",
   "ready_for_review",
   "edited",
+  "closed",
 ]);
+/** A branch name, with the characters git refuses (git check-ref-format) excluded. */
+const branch = z.string().regex(/^[^ \x00-\x1f\x7f~^:?*[\\]{1,255}$/);
+const forwardedRepository = z
+  .object({
+    id: z.number().int().positive().safe(),
+    name: z.string().regex(/^[a-zA-Z0-9_.-]{1,100}$/),
+    private: z.boolean(),
+    // Tracked lifecycles follow the default branch only.
+    default_branch: branch.optional().catch(undefined),
+    owner: z.object({
+      login: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,38}$/),
+    }),
+  })
+  .transform((repository) => ({
+    id: repository.id,
+    name: repository.name,
+    private: repository.private,
+    ...(repository.default_branch ? { default_branch: repository.default_branch } : {}),
+    owner: { login: repository.owner.login },
+  }));
 /** Only what Stately needs to find the revisions; no titles, bodies or users. */
 const forwardedPullRequest = z
   .object({
@@ -66,18 +87,13 @@ const forwardedPullRequest = z
       .optional()
       .catch(undefined),
     installation,
-    repository: z.object({
-      id: z.number().int().positive().safe(),
-      name: z.string().regex(/^[a-zA-Z0-9_.-]{1,100}$/),
-      private: z.boolean(),
-      owner: z.object({
-        login: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$/),
-      }),
-    }),
+    repository: forwardedRepository,
     pull_request: z.object({
       number: z.number().int().positive().safe(),
       state: z.string().max(16),
-      base: z.object({ sha }),
+      merged: z.boolean().optional().catch(undefined),
+      merge_commit_sha: sha.nullable().optional().catch(undefined),
+      base: z.object({ sha, ref: branch.optional().catch(undefined) }),
       head: z.object({ sha }),
     }),
   })
@@ -85,18 +101,59 @@ const forwardedPullRequest = z
     action: event.action,
     ...(event.changes?.base ? { changes: { base: true } } : {}),
     installation: { id: event.installation.id },
-    repository: {
-      id: event.repository.id,
-      name: event.repository.name,
-      private: event.repository.private,
-      owner: { login: event.repository.owner.login },
-    },
+    repository: event.repository,
     pull_request: {
       number: event.pull_request.number,
       state: event.pull_request.state,
-      base: { sha: event.pull_request.base.sha },
+      ...(event.action === "closed"
+        ? event.pull_request.merged && event.pull_request.merge_commit_sha
+          ? { merged: true, merge_commit_sha: event.pull_request.merge_commit_sha }
+          : { merged: false }
+        : {}),
+      base: {
+        sha: event.pull_request.base.sha,
+        ...(event.pull_request.base.ref ? { ref: event.pull_request.base.ref } : {}),
+      },
       head: { sha: event.pull_request.head.sha },
     },
+  }));
+
+/**
+ * An edit to the app's own review comment on a pull request, which is how
+ * people tick a lifecycle to track. Only what Stately needs to check the
+ * edit: the comment text before and after, and who made it.
+ */
+const forwardedCommentEdit = z
+  .object({
+    action: z.literal("edited"),
+    installation,
+    repository: forwardedRepository,
+    issue: z.object({
+      number: z.number().int().positive().safe(),
+      pull_request: z.object({}).passthrough(),
+    }),
+    comment: z.object({
+      body: z.string().max(70_000),
+      performed_via_github_app: z.object({ id: z.number().int().positive().safe() }),
+    }),
+    changes: z.object({ body: z.object({ from: z.string().max(70_000) }) }),
+    sender: z.object({
+      // Enterprise managed users have underscores in their logins.
+      login: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,38}(\[bot\])?$/),
+      type: z.string().max(32),
+    }),
+  })
+  .transform((event) => ({
+    action: event.action,
+    installation: { id: event.installation.id },
+    repository: event.repository,
+    issue: { number: event.issue.number, pull_request: {} },
+    comment: {
+      body: event.comment.body,
+      performed_via_github_app: { id: event.comment.performed_via_github_app.id },
+    },
+    changes: { body: { from: event.changes.body.from } },
+    sender: { login: event.sender.login, type: event.sender.type },
   }));
 
 // No SDK error serialization: request errors can contain authorization and private source.
@@ -289,6 +346,13 @@ export function createApp(
             const review = parse(forwardedPullRequest, payload);
             // Title and body edits change nothing Stately compares.
             if (review.action === "edited" && !review.changes) return;
+            if (review.action === "closed") {
+              // A merge makes the pull request's tracked lifecycles the
+              // stored ones; closing unmerged forgets what it started
+              // tracking. Nothing is read from GitHub, so no token.
+              await forwardPullRequestReviewEvent(id, review, config);
+              return;
+            }
             if (review.pull_request.state !== "open") return;
             // The private key stays here: Stately gets a token for this one
             // repository with only the access the review needs.
@@ -322,6 +386,31 @@ export function createApp(
               headSha: event.pull_request.head.sha,
             });
           });
+          return;
+        }
+        case "issue_comment": {
+          if (!config.STATELY_PR_REVIEW_WEBHOOK_URL) return;
+          const parsed = forwardedCommentEdit.safeParse(payload);
+          if (!parsed.success) return;
+          const edit = parsed.data;
+          // Only people editing this app's review comment can track lifecycles.
+          if (String(edit.comment.performed_via_github_app.id) !== config.APP_ID) return;
+          if (edit.sender.type === "Bot") return;
+          const { appOctokit, authOptions } = appClient(AbortSignal.timeout(8000));
+          const auth = createAppAuth({ ...authOptions, request: appOctokit.request, log: quietLog });
+          // Enough to check the editor's access to this one repository.
+          const { token, expiresAt } = await auth({
+            type: "installation",
+            installationId: edit.installation.id,
+            repositoryIds: [edit.repository.id],
+            permissions: { metadata: "read" },
+          });
+          await forwardPullRequestReviewEvent(
+            id,
+            { ...edit, installation_token: { token, expires_at: expiresAt } },
+            config,
+            "issue_comment",
+          );
           return;
         }
         // Unsubscribed/unknown actions are authenticated and acknowledged without work.
