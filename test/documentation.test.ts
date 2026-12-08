@@ -198,12 +198,13 @@ test("forwards pull request reviews with a scoped token and only revision facts"
       id: 22,
       name: "repo",
       private: true,
+      default_branch: "main",
       owner: { login: "owner" },
     },
     pull_request: {
       number: 5,
       state: "open",
-      base: { sha: "b".repeat(40) },
+      base: { sha: "b".repeat(40), ref: "main" },
       head: { sha: push.after },
     },
     installation_token: {
@@ -288,4 +289,162 @@ test("records the failing review stage and HTTP status without logging credentia
     { event: "pr_review_forward_failed", deliveryId, stage: "installation_token", status: 401 },
     { event: "pr_review_forward_failed", deliveryId, stage: "viz_delivery", status: 503 },
   ]);
+});
+
+function reviewApp(tokenRequests: unknown[]) {
+  const fetchImpl: typeof fetch = async (input, init) => {
+    tokenRequests.push(await new Request(input, init).json());
+    return new Response(
+      JSON.stringify({
+        token: "ghs_synthetic_test_token",
+        expires_at: "2026-12-07T02:00:00Z",
+      }),
+      { headers: { "content-type": "application/json" } },
+    );
+  };
+  return createApp(
+    readConfig({
+      APP_ID: "123",
+      PRIVATE_KEY: privateKey,
+      WEBHOOK_SECRET: secret,
+      STATELY_PR_REVIEW_WEBHOOK_URL: "https://stately.test/review",
+    }),
+    fetchImpl,
+  );
+}
+
+const forwardedRepository = {
+  id: 22,
+  name: "repo",
+  private: true,
+  default_branch: "main",
+  owner: { login: "owner" },
+};
+
+test("forwards closed pull requests without a token so tracked lifecycles update", async () => {
+  const tokenRequests: unknown[] = [];
+  const app = reviewApp(tokenRequests);
+  const merged = {
+    ...pullRequestEvent,
+    action: "closed",
+    pull_request: {
+      ...pullRequestEvent.pull_request,
+      state: "closed",
+      merged: true,
+      merge_commit_sha: "d".repeat(40),
+    },
+  };
+  const scope = nock("https://stately.test", {
+    reqheaders: { "x-github-event": "pull_request" },
+  })
+    .post("/review", {
+      action: "closed",
+      installation: { id: 7 },
+      repository: forwardedRepository,
+      pull_request: {
+        number: 5,
+        state: "closed",
+        merged: true,
+        merge_commit_sha: "d".repeat(40),
+        base: { sha: "b".repeat(40), ref: "main" },
+        head: { sha: push.after },
+      },
+    })
+    .reply(200);
+  await app.handleEvent("pull_request", randomUUID(), merged);
+  assert.ok(scope.isDone());
+
+  // Closed without merging: Stately forgets what it started tracking.
+  const unmerged = nock("https://stately.test", {
+    reqheaders: { "x-github-event": "pull_request" },
+  })
+    .post("/review", {
+      action: "closed",
+      installation: { id: 7 },
+      repository: forwardedRepository,
+      pull_request: {
+        number: 5,
+        state: "closed",
+        merged: false,
+        base: { sha: "b".repeat(40), ref: "main" },
+        head: { sha: push.after },
+      },
+    })
+    .reply(200);
+  await app.handleEvent("pull_request", randomUUID(), {
+    ...merged,
+    pull_request: { ...merged.pull_request, merged: false, merge_commit_sha: null },
+  });
+  assert.ok(unmerged.isDone());
+  assert.deepEqual(tokenRequests, []);
+});
+
+test("forwards edits to the app's review comment with a metadata-only token", async () => {
+  const tokenRequests: unknown[] = [];
+  const app = reviewApp(tokenRequests);
+  const edit = {
+    action: "edited",
+    installation: { id: 7 },
+    repository: { ...pullRequestEvent.repository },
+    issue: { number: 5, title: "private", pull_request: { url: "x" } },
+    comment: {
+      id: 1,
+      body: "<!-- statelyai-pr-review -->\n- [x] Track",
+      user: { login: "stately-ai[bot]" },
+      performed_via_github_app: { id: 123, name: "stately.ai" },
+    },
+    changes: { body: { from: "<!-- statelyai-pr-review -->\n- [ ] Track" } },
+    sender: { login: "dana", type: "User", email: "private" },
+  };
+  const forwarded = {
+    action: "edited",
+    installation: { id: 7 },
+    repository: forwardedRepository,
+    issue: { number: 5, pull_request: {} },
+    comment: {
+      body: edit.comment.body,
+      performed_via_github_app: { id: 123 },
+    },
+    changes: { body: { from: edit.changes.body.from } },
+    sender: { login: "dana", type: "User" },
+    installation_token: {
+      token: "ghs_synthetic_test_token",
+      expires_at: "2026-12-07T02:00:00Z",
+    },
+  };
+  const scope = nock("https://stately.test", {
+    reqheaders: { "x-github-event": "issue_comment" },
+  })
+    .post("/review", forwarded)
+    .reply(200);
+  await app.handleEvent("issue_comment", randomUUID(), edit);
+  assert.ok(scope.isDone());
+  assert.deepEqual(tokenRequests, [
+    { repository_ids: [22], permissions: { metadata: "read" } },
+  ]);
+
+  // Other apps' comments, bot edits and issues send nothing.
+  nock.disableNetConnect();
+  await app.handleEvent("issue_comment", randomUUID(), {
+    ...edit,
+    comment: { ...edit.comment, performed_via_github_app: { id: 9 } },
+  });
+  await app.handleEvent("issue_comment", randomUUID(), {
+    ...edit,
+    sender: { login: "stately-ai[bot]", type: "Bot" },
+  });
+  nock.enableNetConnect();
+  // Enterprise managed users have underscores in their logins.
+  const managed = nock("https://stately.test")
+    .post("/review", { ...forwarded, sender: { login: "dana_acme", type: "User" } })
+    .reply(200);
+  await app.handleEvent("issue_comment", randomUUID(), {
+    ...edit,
+    sender: { login: "dana_acme", type: "User" },
+  });
+  assert.ok(managed.isDone());
+  nock.disableNetConnect();
+  const { pull_request: _, ...issue } = edit.issue;
+  await app.handleEvent("issue_comment", randomUUID(), { ...edit, issue });
+  assert.equal(tokenRequests.length, 2);
 });
