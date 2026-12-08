@@ -198,12 +198,13 @@ test("forwards pull request reviews with a scoped token and only revision facts"
       id: 22,
       name: "repo",
       private: true,
+      default_branch: "main",
       owner: { login: "owner" },
     },
     pull_request: {
       number: 5,
       state: "open",
-      base: { sha: "b".repeat(40) },
+      base: { sha: "b".repeat(40), ref: "main" },
       head: { sha: push.after },
     },
     installation_token: {
@@ -284,10 +285,11 @@ const forwardedRepository = {
   id: 22,
   name: "repo",
   private: true,
+  default_branch: "main",
   owner: { login: "owner" },
 };
 
-test("forwards merged pull requests without a token so tracked lifecycles update", async () => {
+test("forwards closed pull requests without a token so tracked lifecycles update", async () => {
   const tokenRequests: unknown[] = [];
   const app = reviewApp(tokenRequests);
   const merged = {
@@ -312,21 +314,37 @@ test("forwards merged pull requests without a token so tracked lifecycles update
         state: "closed",
         merged: true,
         merge_commit_sha: "d".repeat(40),
-        base: { sha: "b".repeat(40) },
+        base: { sha: "b".repeat(40), ref: "main" },
         head: { sha: push.after },
       },
     })
     .reply(200);
   await app.handleEvent("pull_request", randomUUID(), merged);
   assert.ok(scope.isDone());
-  assert.deepEqual(tokenRequests, []);
 
-  // Closed without merging changes nothing stored.
-  nock.disableNetConnect();
+  // Closed without merging: Stately forgets what it started tracking.
+  const unmerged = nock("https://stately.test", {
+    reqheaders: { "x-github-event": "pull_request" },
+  })
+    .post("/review", {
+      action: "closed",
+      installation: { id: 7 },
+      repository: forwardedRepository,
+      pull_request: {
+        number: 5,
+        state: "closed",
+        merged: false,
+        base: { sha: "b".repeat(40), ref: "main" },
+        head: { sha: push.after },
+      },
+    })
+    .reply(200);
   await app.handleEvent("pull_request", randomUUID(), {
     ...merged,
-    pull_request: { ...merged.pull_request, merged: false },
+    pull_request: { ...merged.pull_request, merged: false, merge_commit_sha: null },
   });
+  assert.ok(unmerged.isDone());
+  assert.deepEqual(tokenRequests, []);
 });
 
 test("forwards edits to the app's review comment with a metadata-only token", async () => {
@@ -383,7 +401,18 @@ test("forwards edits to the app's review comment with a metadata-only token", as
     ...edit,
     sender: { login: "stately-ai[bot]", type: "Bot" },
   });
+  nock.enableNetConnect();
+  // Enterprise managed users have underscores in their logins.
+  const managed = nock("https://stately.test")
+    .post("/review", { ...forwarded, sender: { login: "dana_acme", type: "User" } })
+    .reply(200);
+  await app.handleEvent("issue_comment", randomUUID(), {
+    ...edit,
+    sender: { login: "dana_acme", type: "User" },
+  });
+  assert.ok(managed.isDone());
+  nock.disableNetConnect();
   const { pull_request: _, ...issue } = edit.issue;
   await app.handleEvent("issue_comment", randomUUID(), { ...edit, issue });
-  assert.equal(tokenRequests.length, 1);
+  assert.equal(tokenRequests.length, 2);
 });

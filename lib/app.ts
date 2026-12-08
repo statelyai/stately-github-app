@@ -58,19 +58,24 @@ const FORWARDED_PULL_REQUEST_ACTIONS = new Set([
   "edited",
   "closed",
 ]);
+/** A branch name, as git allows it (no spaces, control or glob characters). */
+const branch = z.string().regex(/^[^\s\x00-\x1f~^:?*[\\]{1,255}$/);
 const forwardedRepository = z
   .object({
     id: z.number().int().positive().safe(),
     name: z.string().regex(/^[a-zA-Z0-9_.-]{1,100}$/),
     private: z.boolean(),
+    // Tracked lifecycles follow the default branch only.
+    default_branch: branch.optional().catch(undefined),
     owner: z.object({
-      login: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$/),
+      login: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,38}$/),
     }),
   })
   .transform((repository) => ({
     id: repository.id,
     name: repository.name,
     private: repository.private,
+    ...(repository.default_branch ? { default_branch: repository.default_branch } : {}),
     owner: { login: repository.owner.login },
   }));
 /** Only what Stately needs to find the revisions; no titles, bodies or users. */
@@ -88,7 +93,7 @@ const forwardedPullRequest = z
       state: z.string().max(16),
       merged: z.boolean().optional().catch(undefined),
       merge_commit_sha: sha.nullable().optional().catch(undefined),
-      base: z.object({ sha }),
+      base: z.object({ sha, ref: branch.optional().catch(undefined) }),
       head: z.object({ sha }),
     }),
   })
@@ -100,10 +105,15 @@ const forwardedPullRequest = z
     pull_request: {
       number: event.pull_request.number,
       state: event.pull_request.state,
-      ...(event.action === "closed" && event.pull_request.merged && event.pull_request.merge_commit_sha
-        ? { merged: true, merge_commit_sha: event.pull_request.merge_commit_sha }
+      ...(event.action === "closed"
+        ? event.pull_request.merged && event.pull_request.merge_commit_sha
+          ? { merged: true, merge_commit_sha: event.pull_request.merge_commit_sha }
+          : { merged: false }
         : {}),
-      base: { sha: event.pull_request.base.sha },
+      base: {
+        sha: event.pull_request.base.sha,
+        ...(event.pull_request.base.ref ? { ref: event.pull_request.base.ref } : {}),
+      },
       head: { sha: event.pull_request.head.sha },
     },
   }));
@@ -128,7 +138,8 @@ const forwardedCommentEdit = z
     }),
     changes: z.object({ body: z.object({ from: z.string().max(70_000) }) }),
     sender: z.object({
-      login: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}(\[bot\])?$/),
+      // Enterprise managed users have underscores in their logins.
+      login: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,38}(\[bot\])?$/),
       type: z.string().max(32),
     }),
   })
@@ -337,9 +348,9 @@ export function createApp(
             if (review.action === "edited" && !review.changes) return;
             if (review.action === "closed") {
               // A merge makes the pull request's tracked lifecycles the
-              // stored ones. Nothing is read from GitHub, so no token.
-              if (review.pull_request.merged)
-                await forwardPullRequestReviewEvent(id, review, config);
+              // stored ones; closing unmerged forgets what it started
+              // tracking. Nothing is read from GitHub, so no token.
+              await forwardPullRequestReviewEvent(id, review, config);
               return;
             }
             if (review.pull_request.state !== "open") return;

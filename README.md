@@ -80,9 +80,12 @@ repository ID, owner and name, its visibility, the installation ID, the PR
 number and state, and the base and head SHAs leave this host. Titles, bodies,
 users and source do not.
 
-Two more events support tracked lifecycles. A merged pull request (`closed`
-with `merged`) is forwarded with its merge commit SHA and no token, so Stately
-can store the merged version. An edit to this app's own review comment by a
+Two more events support tracked lifecycles. A closed pull request is forwarded
+with no token: when merged, with its merge commit SHA so Stately can store the
+merged version; when not, with `merged: false` so Stately forgets what it
+started tracking. Forwarded pull requests also carry the base branch name and
+the repository's default branch, because tracked lifecycles follow the default
+branch only. An edit to this app's own review comment by a
 person, which is how someone ticks a lifecycle to track, is forwarded as
 `issue_comment` with the comment text before and after and the editor's login
 and type, plus a token limited to metadata read on that repository so Stately
@@ -184,9 +187,10 @@ it is not a durable ingress queue.
 The live registration is the statelyai-owned `stately-ai` app (App ID 127487).
 Before rollout, check the secret satisfies the new minimum; coordinate rotation
 across GitHub, this host and Registry if needed. Subscribe to `push`,
-`pull_request` and `issue_comment`. Installation lifecycle/access changes arrive automatically.
-`app.yml` supplies new-registration defaults only. Its permissions omit the unused
-`issues: write` grant and its events omit `pull_request_review_comment`. Remove
+`pull_request` and `issue_comment`. GitHub delivers `issue_comment` only to apps
+with at least read access to **Issues**, so grant `issues: read`. Installation lifecycle/access changes arrive automatically.
+`app.yml` supplies new-registration defaults only. Its permissions ask for `issues: read`
+instead of the unused `issues: write` grant and its events omit `pull_request_review_comment`. Remove
 those legacy grants/subscriptions in the live registration as a separate
 operational change; this PR does not alter installed app settings.
 

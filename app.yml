@@ -4,9 +4,11 @@ name: Stately
 url: https://stately.ai
 description: Private XState topology previews and managed documentation drafts
 default_events:
+  - issue_comment
   - pull_request
   - push
 default_permissions:
   contents: read
+  issues: read
   metadata: read
   pull_requests: write
