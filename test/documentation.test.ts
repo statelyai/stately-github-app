@@ -259,6 +259,38 @@ test("forwards pull request reviews with a scoped token and only revision facts"
   assert.equal(tokenRequests.length, minted);
 });
 
+test("records the failing review stage and HTTP status without logging credentials", async (t) => {
+  const log = t.mock.method(console, "error", () => {});
+  const deliveryId = randomUUID();
+  const reviewConfig = readConfig({
+    APP_ID: "123",
+    PRIVATE_KEY: privateKey,
+    WEBHOOK_SECRET: secret,
+    STATELY_PR_REVIEW_WEBHOOK_URL: "https://stately.test/review",
+  });
+  const authFailure = createApp(reviewConfig, async () =>
+    Response.json({ message: "private authentication details" }, { status: 401 }),
+  );
+  await assert.rejects(authFailure.handleEvent("pull_request", deliveryId, pullRequestEvent), {
+    status: 502,
+  });
+  const token = "ghs_synthetic_test_token";
+  const deliveryFailure = createApp(reviewConfig, async () =>
+    Response.json({ token, expires_at: "2026-12-07T02:00:00Z" }),
+  );
+  const scope = nock("https://stately.test")
+    .post("/review")
+    .reply(503, "private response details");
+  await assert.rejects(deliveryFailure.handleEvent("pull_request", deliveryId, pullRequestEvent), {
+    status: 502,
+  });
+  assert.ok(scope.isDone());
+  assert.deepEqual(log.mock.calls.map(({ arguments: [message] }) => JSON.parse(message)), [
+    { event: "pr_review_forward_failed", deliveryId, stage: "installation_token", status: 401 },
+    { event: "pr_review_forward_failed", deliveryId, stage: "viz_delivery", status: 503 },
+  ]);
+});
+
 function reviewApp(tokenRequests: unknown[]) {
   const fetchImpl: typeof fetch = async (input, init) => {
     tokenRequests.push(await new Request(input, init).json());
