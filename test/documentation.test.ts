@@ -139,7 +139,7 @@ test("forwards revocations to behavior review so private diagrams are deleted", 
   assert.ok(scope.isDone());
 });
 
-test("still forwards a revocation to documentation when behavior review fails", async () => {
+test("retries a revocation that behavior review briefly refuses", async () => {
   const app = createApp(
     readConfig({
       APP_ID: "123",
@@ -149,10 +149,32 @@ test("still forwards a revocation to documentation when behavior review fails", 
       STATELY_PR_REVIEW_WEBHOOK_URL: "https://stately.test/review",
     }),
   );
-  const docs = nock("https://stately.test")
-    .post("/documentation")
-    .reply(202);
-  nock("https://stately.test").post("/review").reply(503);
+  const docs = nock("https://stately.test").post("/documentation").reply(202);
+  const review = nock("https://stately.test")
+    .post("/review")
+    .reply(503)
+    .post("/review")
+    .reply(200);
+  await app.handleEvent("installation", randomUUID(), {
+    action: "deleted",
+    installation: { id: 7 },
+  });
+  assert.ok(docs.isDone());
+  assert.ok(review.isDone());
+});
+
+test("still forwards a revocation to documentation when behavior review stays down", async () => {
+  const app = createApp(
+    readConfig({
+      APP_ID: "123",
+      PRIVATE_KEY: privateKey,
+      WEBHOOK_SECRET: secret,
+      STATELY_DOCUMENTATION_WEBHOOK_URL: "https://stately.test/documentation",
+      STATELY_PR_REVIEW_WEBHOOK_URL: "https://stately.test/review",
+    }),
+  );
+  const docs = nock("https://stately.test").post("/documentation").reply(202);
+  const review = nock("https://stately.test").post("/review").times(3).reply(503);
   await assert.rejects(
     app.handleEvent("installation", randomUUID(), {
       action: "deleted",
@@ -160,6 +182,7 @@ test("still forwards a revocation to documentation when behavior review fails", 
     }),
   );
   assert.ok(docs.isDone());
+  assert.ok(review.isDone());
 });
 
 test("rejects wrong event shapes before work and rejects redirect/unsafe forward targets", async () => {

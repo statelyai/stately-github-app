@@ -177,10 +177,25 @@ const githubFetch: typeof fetch = (input, init) => {
   });
 };
 
+/** Waits before each retry of a revocation; GitHub never redelivers on its own. */
+const REVOCATION_RETRY_DELAYS_MS = [250, 1_000];
+
+async function withRetries(send: () => Promise<void>): Promise<void> {
+  for (const delay of REVOCATION_RETRY_DELAYS_MS) {
+    try {
+      return await send();
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+  return send();
+}
+
 /**
  * Revocations go to both Stately services: documentation forgets the
  * installation's docs, and behavior review deletes private-repository diagram
- * images. One failing target does not stop the other.
+ * images. Each target is retried on its own, because GitHub does not redeliver
+ * a failed webhook by itself, and one failing target does not stop the other.
  */
 async function forwardRevocation(
   event: "installation" | "installation_repositories",
@@ -189,8 +204,12 @@ async function forwardRevocation(
   config: Config,
 ): Promise<void> {
   const results = await Promise.allSettled([
-    forwardDocumentationEvent(event, deliveryId, payload, config),
-    forwardPullRequestReviewEvent(deliveryId, payload, config, event),
+    withRetries(() =>
+      forwardDocumentationEvent(event, deliveryId, payload, config),
+    ),
+    withRetries(() =>
+      forwardPullRequestReviewEvent(deliveryId, payload, config, event),
+    ),
   ]);
   const failed = results.find((result) => result.status === "rejected");
   if (failed) throw failed.reason;
