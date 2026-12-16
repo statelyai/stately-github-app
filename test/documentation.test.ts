@@ -100,6 +100,68 @@ test("forwards revocations with no account, source or credential fields", async 
   assert.ok(scope.isDone());
 });
 
+test("forwards revocations to behavior review so private diagrams are deleted", async () => {
+  const app = createApp(
+    readConfig({
+      APP_ID: "123",
+      PRIVATE_KEY: privateKey,
+      WEBHOOK_SECRET: secret,
+      STATELY_PR_REVIEW_WEBHOOK_URL: "https://stately.test/review",
+    }),
+  );
+  for (const action of ["deleted", "suspend"]) {
+    const scope = nock("https://stately.test", {
+      reqheaders: { "x-github-event": "installation" },
+    })
+      .post("/review", { action, installation: { id: 7 } })
+      .reply(200);
+    await app.handleEvent("installation", randomUUID(), {
+      action,
+      installation: { id: 7, access_tokens_url: "private" },
+      sender: { secret },
+    });
+    assert.ok(scope.isDone());
+  }
+  const scope = nock("https://stately.test", {
+    reqheaders: { "x-github-event": "installation_repositories" },
+  })
+    .post("/review", {
+      action: "removed",
+      installation: { id: 7 },
+      repositories_removed: [{ id: 22 }],
+    })
+    .reply(200);
+  await app.handleEvent("installation_repositories", randomUUID(), {
+    action: "removed",
+    installation: { id: 7 },
+    repositories_removed: [{ id: 22, full_name: "private" }],
+  });
+  assert.ok(scope.isDone());
+});
+
+test("still forwards a revocation to documentation when behavior review fails", async () => {
+  const app = createApp(
+    readConfig({
+      APP_ID: "123",
+      PRIVATE_KEY: privateKey,
+      WEBHOOK_SECRET: secret,
+      STATELY_DOCUMENTATION_WEBHOOK_URL: "https://stately.test/documentation",
+      STATELY_PR_REVIEW_WEBHOOK_URL: "https://stately.test/review",
+    }),
+  );
+  const docs = nock("https://stately.test")
+    .post("/documentation")
+    .reply(202);
+  nock("https://stately.test").post("/review").reply(503);
+  await assert.rejects(
+    app.handleEvent("installation", randomUUID(), {
+      action: "deleted",
+      installation: { id: 7 },
+    }),
+  );
+  assert.ok(docs.isDone());
+});
+
 test("rejects wrong event shapes before work and rejects redirect/unsafe forward targets", async () => {
   const app = createApp(config("https://stately.test/documentation"));
   const host = await serve(createWebhookHandler(app));

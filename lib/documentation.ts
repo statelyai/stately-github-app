@@ -17,12 +17,19 @@ export async function forwardDocumentationEvent(
   );
 }
 
-/** Forwards a projected pull request or review comment event to Stately's behavior review. */
+/**
+ * Forwards a projected pull request, review comment or revocation event to
+ * Stately's behavior review.
+ */
 export async function forwardPullRequestReviewEvent(
   deliveryId: string,
   payload: unknown,
   env: NodeJS.ProcessEnv = process.env,
-  event: "pull_request" | "issue_comment" = "pull_request",
+  event:
+    | "pull_request"
+    | "issue_comment"
+    | "installation"
+    | "installation_repositories" = "pull_request",
 ): Promise<void> {
   await forwardSignedEvent(
     env.STATELY_PR_REVIEW_WEBHOOK_URL,

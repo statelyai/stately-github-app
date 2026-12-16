@@ -177,6 +177,25 @@ const githubFetch: typeof fetch = (input, init) => {
   });
 };
 
+/**
+ * Revocations go to both Stately services: documentation forgets the
+ * installation's docs, and behavior review deletes private-repository diagram
+ * images. One failing target does not stop the other.
+ */
+async function forwardRevocation(
+  event: "installation" | "installation_repositories",
+  deliveryId: string,
+  payload: unknown,
+  config: Config,
+): Promise<void> {
+  const results = await Promise.allSettled([
+    forwardDocumentationEvent(event, deliveryId, payload, config),
+    forwardPullRequestReviewEvent(deliveryId, payload, config, event),
+  ]);
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
+}
+
 export function createApp(
   config: Config,
   fetchImpl: typeof fetch = githubFetch,
@@ -292,18 +311,13 @@ export function createApp(
         case "installation": {
           const event = parse(lifecycle, payload);
           if (event.action === "deleted" || event.action === "suspend")
-            await forwardDocumentationEvent(name, id, event, config);
+            await forwardRevocation(name, id, event, config);
           return;
         }
         case "installation_repositories": {
           const event = parse(lifecycle, payload);
           if (event.action === "removed")
-            await forwardDocumentationEvent(
-              name,
-              id,
-              parse(removal, payload),
-              config,
-            );
+            await forwardRevocation(name, id, parse(removal, payload), config);
           return;
         }
         case "pull_request": {
