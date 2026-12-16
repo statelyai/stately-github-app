@@ -177,6 +177,44 @@ const githubFetch: typeof fetch = (input, init) => {
   });
 };
 
+/** Waits before each retry of a revocation; GitHub never redelivers on its own. */
+const REVOCATION_RETRY_DELAYS_MS = [250, 1_000];
+
+async function withRetries(send: () => Promise<void>): Promise<void> {
+  for (const delay of REVOCATION_RETRY_DELAYS_MS) {
+    try {
+      return await send();
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+  return send();
+}
+
+/**
+ * Revocations go to both Stately services: documentation forgets the
+ * installation's docs, and behavior review deletes private-repository diagram
+ * images. Each target is retried on its own, because GitHub does not redeliver
+ * a failed webhook by itself, and one failing target does not stop the other.
+ */
+async function forwardRevocation(
+  event: "installation" | "installation_repositories",
+  deliveryId: string,
+  payload: unknown,
+  config: Config,
+): Promise<void> {
+  const results = await Promise.allSettled([
+    withRetries(() =>
+      forwardDocumentationEvent(event, deliveryId, payload, config),
+    ),
+    withRetries(() =>
+      forwardPullRequestReviewEvent(deliveryId, payload, config, event),
+    ),
+  ]);
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
+}
+
 export function createApp(
   config: Config,
   fetchImpl: typeof fetch = githubFetch,
@@ -292,18 +330,13 @@ export function createApp(
         case "installation": {
           const event = parse(lifecycle, payload);
           if (event.action === "deleted" || event.action === "suspend")
-            await forwardDocumentationEvent(name, id, event, config);
+            await forwardRevocation(name, id, event, config);
           return;
         }
         case "installation_repositories": {
           const event = parse(lifecycle, payload);
           if (event.action === "removed")
-            await forwardDocumentationEvent(
-              name,
-              id,
-              parse(removal, payload),
-              config,
-            );
+            await forwardRevocation(name, id, parse(removal, payload), config);
           return;
         }
         case "pull_request": {
